@@ -366,6 +366,35 @@ async def test_radius_step_uses_norway_default_when_home_outside_norway() -> Non
     assert default["longitude"] == pytest.approx(8.4689)
 
 
+@pytest.mark.parametrize(
+    ("home_lat", "home_lon", "configured", "expected"),
+    [
+        (60.1, 5.2, {}, {"latitude": 60.1, "longitude": 5.2, "radius": 50000.0}),
+        (40.0, -74.0, {}, {"latitude": 60.472, "longitude": 8.4689, "radius": 50000.0}),
+        (
+            60.1,
+            5.2,
+            {CONF_LATITUDE: 61.0, CONF_LONGITUDE: 6.0, CONF_RADIUS_KM: 15.0},
+            {"latitude": 61.0, "longitude": 6.0, "radius": 15000.0},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_radius_form_serializes_valid_default(
+    home_lat: float, home_lon: float, configured: dict, expected: dict
+) -> None:
+    """The frontend receives a usable map location and radius on first render."""
+    flow = _make_config_flow(home_lat=home_lat, home_lon=home_lon)
+    flow._data.update(configured)
+    result = await flow.async_step_radius()
+
+    fields = FlowManagerIndexView(MagicMock())._prepare_result_json(result)["data_schema"]
+    field = next(field for field in fields if field["name"] == _CONF_LOCATION)
+    assert field["selector"]["location"]["radius"] is True
+    assert field["default"] == expected
+    assert result["data_schema"]({})[_CONF_LOCATION] == expected
+
+
 @pytest.mark.asyncio
 async def test_radius_step_moves_directly_to_options() -> None:
     """Radius selection should move directly to non-authentication options."""

@@ -332,9 +332,15 @@ def _credentials_schema(defaults: dict[str, Any]) -> vol.Schema:
 
 def _radius_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema:
     """Build the radius/location step schema."""
+    latitude, longitude = _default_coordinates(hass, defaults)
+    default_location = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "radius": defaults.get(CONF_RADIUS_KM, DEFAULT_RADIUS_KM) * _METRES_PER_KM,
+    }
     return vol.Schema(
         {
-            vol.Required(_CONF_LOCATION): selector.LocationSelector(
+            vol.Required(_CONF_LOCATION, default=default_location): selector.LocationSelector(
                 selector.LocationSelectorConfig(
                     radius=True,
                     icon="mdi:ferry",
