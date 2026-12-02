@@ -12,7 +12,14 @@ Official Kystverket AIS maritime tracker for Home Assistant. Real-time vessel tr
 
 ---
 
-## 📢 Latest Release: v1.2.5
+## 📢 Latest Release: v1.2.9
+**Setup Form Serialization Fix** - Fixes "Unknown error occurred" after the
+introduction on Home Assistant 2026.11. Install v1.2.9 through HACS and restart
+Home Assistant before starting setup again.
+
+---
+
+## 📢 Previous Release: v1.2.5
 **Location Selection Validation Fix** - Fixed "not a valid option at location" error when submitting location selection.
 - ✅ Location selection now works end-to-end
 - ✅ Removed schema validation blocker

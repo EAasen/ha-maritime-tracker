@@ -4,6 +4,11 @@ Notable changes to Norwegian Maritime Tracker are recorded here. Work under
 `Unreleased` is implemented in the repository but is not yet a published
 release; the integration version remains unchanged until release preparation.
 
+## v1.2.9 (December 2026)
+
+- Fix setup forms failing to serialize on Home Assistant 2026.11.
+- Use a native text selector for the vessel watchlist while retaining MMSI validation.
+
 ## Unreleased
 
 ### UX Improvements
