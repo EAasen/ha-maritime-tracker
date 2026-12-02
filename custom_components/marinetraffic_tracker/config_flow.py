@@ -84,27 +84,14 @@ _VESSEL_TYPE_OPTIONS: list[selector.SelectOptionDict] = [
     for value, label in VESSEL_TYPE_LABELS.items()
 ]
 
-def _accept_any_value(value: Any) -> Any:
-    """Permissive validator that accepts any value.
-    
-    This is used to bypass strict selector validation in Home Assistant 2026.11.0+
-    while still using selectors for UI rendering.
-    All actual validation happens in the handler functions.
-    """
-    return value
-
-
 _STEP_INTRO_SCHEMA = vol.Schema({})
 _STEP_MODE_SCHEMA = vol.Schema(
     {
-        vol.Required(CONF_TRACKING_MODE, default=DEFAULT_TRACKING_MODE): vol.All(
-            selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=_TRACKING_MODE_OPTIONS,
-                    mode=selector.SelectSelectorMode.DROPDOWN,
-                )
+        vol.Required(CONF_TRACKING_MODE, default=DEFAULT_TRACKING_MODE): selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=_TRACKING_MODE_OPTIONS,
+                mode=selector.SelectSelectorMode.DROPDOWN,
             ),
-            _accept_any_value,
         ),
     }
 )
@@ -122,45 +109,45 @@ def _is_within_norway(latitude: float | None, longitude: float | None) -> bool:
 
 def _validate_location(location: Any) -> dict[str, float]:
     """Validate location dict from LocationSelector.
-    
+
     Args:
         location: A location dict with latitude, longitude, and optionally radius.
-    
+
     Returns:
         The validated location dict.
-    
+
     Raises:
         vol.Invalid: If the location format is invalid.
     """
     if not isinstance(location, dict):
         raise vol.Invalid("Location must be a dictionary")
-    
+
     if "latitude" not in location or "longitude" not in location:
         raise vol.Invalid("Location must have latitude and longitude")
-    
+
     try:
         latitude = float(location["latitude"])
         longitude = float(location["longitude"])
     except (ValueError, TypeError) as err:
         raise vol.Invalid("Latitude and longitude must be numbers") from err
-    
+
     if latitude < -90 or latitude > 90:
         raise vol.Invalid("Latitude must be between -90 and 90")
-    
+
     if longitude < -180 or longitude > 180:
         raise vol.Invalid("Longitude must be between -180 and 180")
-    
+
     result = {
         "latitude": latitude,
         "longitude": longitude,
     }
-    
+
     if "radius" in location:
         try:
             result["radius"] = float(location["radius"])
         except (ValueError, TypeError) as err:
             raise vol.Invalid("Radius must be a number") from err
-    
+
     return result
 
 
@@ -330,41 +317,28 @@ def _credentials_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_BARENTSWATCH_CLIENT_ID,
                 default=defaults.get(CONF_BARENTSWATCH_CLIENT_ID, ""),
-            ): vol.All(
-                selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
-                ),
-                _accept_any_value,
+            ): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
             ),
             vol.Required(
                 CONF_BARENTSWATCH_CLIENT_SECRET,
                 default=defaults.get(CONF_BARENTSWATCH_CLIENT_SECRET, ""),
-            ): vol.All(
-                selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
-                _accept_any_value,
+            ): selector.TextSelector(
+                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
         }
     )
 
 
 def _radius_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema:
-    """Build the radius/location step schema.
-    
-    Uses a permissive validator to bypass LocationSelector strict validation
-    in Home Assistant 2026.11.0+ while still rendering the map UI.
-    """
+    """Build the radius/location step schema."""
     return vol.Schema(
         {
-            vol.Required(_CONF_LOCATION): vol.All(
-                selector.LocationSelector(
-                    selector.LocationSelectorConfig(
-                        radius=True,
-                        icon="mdi:ferry",
-                    ),
+            vol.Required(_CONF_LOCATION): selector.LocationSelector(
+                selector.LocationSelectorConfig(
+                    radius=True,
+                    icon="mdi:ferry",
                 ),
-                _accept_any_value,
             ),
         },
     )
@@ -419,15 +393,12 @@ def _options_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_FILTER_VESSEL_TYPES,
                 default=defaults.get(CONF_FILTER_VESSEL_TYPES, []),
-            ): vol.All(
-                selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=_VESSEL_TYPE_OPTIONS,
-                        multiple=True,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=_VESSEL_TYPE_OPTIONS,
+                    multiple=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
                 ),
-                _accept_any_value,
             ),
             vol.Required(
                 CONF_EXCLUDE_ANCHORED,
@@ -448,15 +419,12 @@ def _options_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_VESSEL_LOG_FORMAT,
                 default=defaults.get(CONF_VESSEL_LOG_FORMAT, DEFAULT_VESSEL_LOG_FORMAT),
-            ): vol.All(
-                selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=VESSEL_LOG_FORMATS,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                        translation_key="vessel_log_format",
-                    )
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=VESSEL_LOG_FORMATS,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                    translation_key="vessel_log_format",
                 ),
-                _accept_any_value,
             ),
             vol.Required(
                 CONF_VESSEL_LOG_RETENTION_DAYS,
@@ -467,9 +435,16 @@ def _options_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_WATCHLIST_MMSI,
                 default=defaults.get(CONF_WATCHLIST_MMSI, DEFAULT_WATCHLIST_MMSI),
-            ): vol.All(_validate_watchlist_mmsi),
+            ): selector.TextSelector(selector.TextSelectorConfig(multiple=True)),
         }
     )
+
+
+def _validate_options(defaults: dict[str, Any], user_input: dict[str, Any]) -> dict[str, Any]:
+    """Validate submitted options, including domain-specific MMSI rules."""
+    validated: dict[str, Any] = _options_schema(defaults)(user_input)
+    validated[CONF_WATCHLIST_MMSI] = _validate_watchlist_mmsi(validated[CONF_WATCHLIST_MMSI])
+    return validated
 
 
 async def _async_validate_credentials(
@@ -550,7 +525,7 @@ class MarineTrafficConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_radius(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Collect center coordinates and radius."""
         errors: dict[str, str] = {}
-        
+
         if user_input is not None:
             try:
                 # First check if location field exists
@@ -558,23 +533,21 @@ class MarineTrafficConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "location_required"
                 else:
                     loc = user_input[_CONF_LOCATION]
-                    
+
                     # Handle None case (form shown but not submitted)
                     if loc is None:
                         errors["base"] = "location_required"
                     # Validate location format
                     elif not isinstance(loc, dict):
                         _LOGGER.warning(
-                            "Location is not a dict, received type: %s, value: %s",
-                            type(loc),
-                            loc
+                            "Location is not a dict, received type: %s, value: %s", type(loc), loc
                         )
                         errors["base"] = "invalid_location_format"
                     # Check for required fields
                     elif "latitude" not in loc or "longitude" not in loc:
                         _LOGGER.warning(
                             "Location missing coordinates. Keys: %s",
-                            list(loc.keys()) if isinstance(loc, dict) else "N/A"
+                            list(loc.keys()) if isinstance(loc, dict) else "N/A",
                         )
                         errors["base"] = "location_missing_coordinates"
                     else:
@@ -592,7 +565,7 @@ class MarineTrafficConfigFlow(ConfigFlow, domain=DOMAIN):
                                 # All validation passed, store data
                                 self._data[CONF_LATITUDE] = lat
                                 self._data[CONF_LONGITUDE] = lon
-                                
+
                                 # Handle radius - it might be in meters or might not be present
                                 radius = loc.get("radius")
                                 if radius is not None:
@@ -602,9 +575,9 @@ class MarineTrafficConfigFlow(ConfigFlow, domain=DOMAIN):
                                         self._data[CONF_RADIUS_KM] = DEFAULT_RADIUS_KM
                                 else:
                                     self._data[CONF_RADIUS_KM] = DEFAULT_RADIUS_KM
-                                
+
                                 return await self.async_step_options()
-                                
+
             except Exception as err:
                 _LOGGER.exception("Unexpected error in radius step: %s", err)
                 errors["base"] = "invalid_location_data"
@@ -651,7 +624,7 @@ class MarineTrafficConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
-                validated = _options_schema(self._data)(user_input)
+                validated = _validate_options(self._data, user_input)
             except vol.Invalid as err:
                 _LOGGER.debug("Invalid config flow options submission: %s", err)
                 errors["base"] = "invalid_options"
@@ -734,7 +707,7 @@ class MarineTrafficOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
-                validated = _options_schema(current)(user_input)
+                validated = _validate_options(current, user_input)
             except vol.Invalid as err:
                 _LOGGER.debug("Invalid options flow submission: %s", err)
                 errors["base"] = "invalid_options"

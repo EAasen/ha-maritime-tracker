@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
-from homeassistant.helpers import selector
 import pytest
 import voluptuous as vol
+from homeassistant.helpers import selector
+from homeassistant.helpers.data_entry_flow import FlowManagerIndexView
 
 from custom_components.marinetraffic_tracker import config_flow
 from custom_components.marinetraffic_tracker.config_flow import (
@@ -18,6 +20,7 @@ from custom_components.marinetraffic_tracker.config_flow import (
     _box_schema,
     _credentials_schema,
     _options_schema,
+    _validate_options,
 )
 from custom_components.marinetraffic_tracker.const import (
     CONF_BARENTSWATCH_CLIENT_ID,
@@ -41,8 +44,8 @@ from custom_components.marinetraffic_tracker.const import (
     DEFAULT_EXCLUDE_ANCHORED,
     DEFAULT_EXCLUDE_MOORED,
     DEFAULT_STALE_TIMEOUT,
-    MMSI_LENGTH,
     MIN_UPDATE_INTERVAL_API,
+    MMSI_LENGTH,
     TRACKING_MODE_BOX,
     TRACKING_MODE_RADIUS,
 )
@@ -150,6 +153,118 @@ async def test_user_step_moves_to_credentials() -> None:
 
     assert result["type"] == "form"
     assert result["step_id"] == "credentials"
+
+
+@pytest.mark.parametrize(
+    ("flow_kind", "step"),
+    [
+        ("config", "user"),
+        ("config", "credentials"),
+        ("config", "mode"),
+        ("config", "radius"),
+        ("config", "box"),
+        ("config", "options"),
+        ("options", "options"),
+        ("options", "ports"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_forms_serialize_for_home_assistant(flow_kind: str, step: str) -> None:
+    """Every displayed form must survive HA's real frontend serialization."""
+    flow = _make_config_flow() if flow_kind == "config" else _make_options_flow()
+    result = await getattr(flow, f"async_step_{step}")()
+
+    serialized = FlowManagerIndexView(MagicMock())._prepare_result_json(result)
+
+    assert isinstance(serialized["data_schema"], list)
+    json.dumps(serialized)
+    fields = {field["name"]: field for field in serialized["data_schema"]}
+    if step == "credentials":
+        assert fields[CONF_BARENTSWATCH_CLIENT_ID]["selector"]["text"]["type"] == "text"
+        assert fields[CONF_BARENTSWATCH_CLIENT_SECRET]["selector"]["text"]["type"] == "password"
+    elif step == "options":
+        assert fields[CONF_WATCHLIST_MMSI]["selector"]["text"]["multiple"] is True
+
+
+@pytest.mark.parametrize("mode", [TRACKING_MODE_RADIUS, TRACKING_MODE_BOX])
+@pytest.mark.asyncio
+async def test_setup_submissions_create_entry(mode: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serialized forms and native validation must support both setup paths."""
+    flow = _make_config_flow()
+    monkeypatch.setattr(config_flow, "_async_validate_credentials", AsyncMock(return_value=None))
+    view = FlowManagerIndexView(MagicMock())
+
+    result = await flow.async_step_user({})
+    serialized = view._prepare_result_json(result)
+    assert serialized["step_id"] == "credentials"
+    credentials = result["data_schema"](
+        {
+            CONF_BARENTSWATCH_CLIENT_ID: " client-id ",
+            CONF_BARENTSWATCH_CLIENT_SECRET: " secret ",
+        }
+    )
+    result = await flow.async_step_credentials(credentials)
+    view._prepare_result_json(result)
+    result = await flow.async_step_mode(result["data_schema"]({CONF_TRACKING_MODE: mode}))
+    view._prepare_result_json(result)
+
+    if mode == TRACKING_MODE_RADIUS:
+        area = {_CONF_LOCATION: {"latitude": 60.4, "longitude": 5.3, "radius": 15000.0}}
+        result = await flow.async_step_radius(result["data_schema"](area))
+    else:
+        area = {CONF_NORTH: 61.0, CONF_EAST: 6.0, CONF_SOUTH: 60.0, CONF_WEST: 5.0}
+        result = await flow.async_step_box(result["data_schema"](area))
+    view._prepare_result_json(result)
+    options = result["data_schema"](
+        {
+            CONF_UPDATE_INTERVAL: 15,
+            CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
+            CONF_FILTER_VESSEL_TYPES: ["70"],
+            CONF_WATCHLIST_MMSI: ["555555555", "123456789", "555555555"],
+        }
+    )
+    result = await flow.async_step_options(options)
+
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_TRACKING_MODE] == mode
+    assert result["data"][CONF_BARENTSWATCH_CLIENT_ID] == "client-id"
+    assert result["data"][CONF_WATCHLIST_MMSI] == ["123456789", "555555555"]
+    if mode == TRACKING_MODE_RADIUS:
+        assert result["data"][CONF_RADIUS_KM] == 15.0
+    else:
+        assert result["data"][CONF_NORTH] == 61.0
+
+
+@pytest.mark.parametrize("flow_kind", ["config", "options"])
+@pytest.mark.parametrize(
+    "watchlist",
+    [["12345678"], ["12345678A"], ["123456789"] * 101],
+)
+@pytest.mark.asyncio
+async def test_options_submission_rejects_invalid_watchlist(
+    flow_kind: str, watchlist: list[str]
+) -> None:
+    """Moving MMSI validation out of the schema must not accept invalid lists."""
+    flow = _make_config_flow() if flow_kind == "config" else _make_options_flow()
+    result = await flow.async_step_options({CONF_WATCHLIST_MMSI: watchlist})
+
+    assert result["type"] == "form"
+    assert result["errors"]["base"] == "invalid_options"
+    FlowManagerIndexView(MagicMock())._prepare_result_json(result)
+
+
+@pytest.mark.parametrize(
+    ("schema", "submission"),
+    [
+        (_STEP_MODE_SCHEMA, {CONF_TRACKING_MODE: "unsupported"}),
+        (_credentials_schema({}), {CONF_BARENTSWATCH_CLIENT_ID: 123}),
+        (_options_schema({}), {CONF_FILTER_VESSEL_TYPES: ["unsupported"]}),
+    ],
+)
+def test_native_selectors_reject_invalid_inputs(schema: vol.Schema, submission: dict) -> None:
+    """Removing the wrappers must retain the selectors' input restrictions."""
+    with pytest.raises(vol.Invalid):
+        schema(submission)
 
 
 @pytest.mark.asyncio
@@ -352,7 +467,7 @@ async def test_options_flow_uses_non_authentication_schema() -> None:
     """Options flow should not require credentials again."""
     flow = _make_options_flow()
 
-    result = await flow.async_step_init()
+    result = await flow.async_step_options()
 
     assert result["type"] == "form"
     assert CONF_BARENTSWATCH_CLIENT_ID not in result["data_schema"].schema
@@ -363,7 +478,7 @@ async def test_options_flow_uses_non_authentication_schema() -> None:
 async def test_options_flow_persists_kystverket_source() -> None:
     """Options changes should keep the Kystverket source active."""
     flow = _make_options_flow()
-    result = await flow.async_step_init(
+    result = await flow.async_step_options(
         {
             CONF_UPDATE_INTERVAL: 20,
             CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
@@ -382,7 +497,7 @@ async def test_options_flow_handles_invalid_values() -> None:
     """Invalid direct options submissions should stay on the options form."""
     flow = _make_options_flow()
 
-    result = await flow.async_step_init(
+    result = await flow.async_step_options(
         {
             CONF_UPDATE_INTERVAL: MIN_UPDATE_INTERVAL_API - 1,
             CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
@@ -393,7 +508,7 @@ async def test_options_flow_handles_invalid_values() -> None:
     )
 
     assert result["type"] == "form"
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "options"
     assert result["errors"]["base"] == "invalid_options"
 
 
@@ -526,9 +641,7 @@ async def test_radius_step_uses_default_radius_when_missing() -> None:
     from custom_components.marinetraffic_tracker.const import DEFAULT_RADIUS_KM
 
     flow = _make_config_flow()
-    result = await flow.async_step_radius(
-        {_CONF_LOCATION: {"latitude": 60.4, "longitude": 5.3}}
-    )
+    result = await flow.async_step_radius({_CONF_LOCATION: {"latitude": 60.4, "longitude": 5.3}})
 
     assert result["type"] == "form"
     assert result["step_id"] == "options"
@@ -557,7 +670,7 @@ def test_watchlist_mmsi_field_in_options_schema() -> None:
     """Watchlist MMSI field should be present in options schema."""
     from custom_components.marinetraffic_tracker.config_flow import _options_schema
 
-    schema = _options_schema()
+    schema = _options_schema({})
     # Schema should have watchlist_mmsi field
     assert CONF_WATCHLIST_MMSI in schema.schema
 
@@ -566,15 +679,17 @@ def test_watchlist_mmsi_field_is_optional() -> None:
     """Watchlist MMSI field should be optional in options."""
     from custom_components.marinetraffic_tracker.config_flow import _options_schema
 
-    schema = _options_schema()
+    schema = _options_schema({})
     # Should validate without watchlist_mmsi (all fields have defaults)
-    result = schema({
-        CONF_UPDATE_INTERVAL: 60,
-        CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
-        CONF_FILTER_VESSEL_TYPES: [],
-        CONF_EXCLUDE_ANCHORED: DEFAULT_EXCLUDE_ANCHORED,
-        CONF_EXCLUDE_MOORED: DEFAULT_EXCLUDE_MOORED,
-    })
+    result = schema(
+        {
+            CONF_UPDATE_INTERVAL: 60,
+            CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
+            CONF_FILTER_VESSEL_TYPES: [],
+            CONF_EXCLUDE_ANCHORED: DEFAULT_EXCLUDE_ANCHORED,
+            CONF_EXCLUDE_MOORED: DEFAULT_EXCLUDE_MOORED,
+        }
+    )
     assert result is not None
 
 
@@ -582,33 +697,35 @@ def test_watchlist_mmsi_field_validates_on_submit() -> None:
     """Options submit should validate watchlist MMSIs if provided."""
     from custom_components.marinetraffic_tracker.config_flow import _options_schema
 
-    schema = _options_schema()
+    schema = _options_schema({})
     # Valid watchlist should pass
-    result = schema({
-        CONF_UPDATE_INTERVAL: 60,
-        CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
-        CONF_FILTER_VESSEL_TYPES: [],
-        CONF_EXCLUDE_ANCHORED: DEFAULT_EXCLUDE_ANCHORED,
-        CONF_EXCLUDE_MOORED: DEFAULT_EXCLUDE_MOORED,
-        CONF_WATCHLIST_MMSI: ["123456789", "555555555"],
-    })
-    assert CONF_WATCHLIST_MMSI in result
-
-
-def test_watchlist_mmsi_schema_rejects_invalid() -> None:
-    """Options schema should reject invalid MMSIs."""
-    from custom_components.marinetraffic_tracker.config_flow import _options_schema
-
-    schema = _options_schema()
-    with pytest.raises(vol.Invalid):
-        schema({
+    result = schema(
+        {
             CONF_UPDATE_INTERVAL: 60,
             CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
             CONF_FILTER_VESSEL_TYPES: [],
             CONF_EXCLUDE_ANCHORED: DEFAULT_EXCLUDE_ANCHORED,
             CONF_EXCLUDE_MOORED: DEFAULT_EXCLUDE_MOORED,
-            CONF_WATCHLIST_MMSI: ["12345678"],  # Invalid: 8 digits
-        })
+            CONF_WATCHLIST_MMSI: ["123456789", "555555555"],
+        }
+    )
+    assert CONF_WATCHLIST_MMSI in result
+
+
+def test_watchlist_mmsi_submission_rejects_invalid() -> None:
+    """Options submission validation should reject invalid MMSIs."""
+    with pytest.raises(vol.Invalid):
+        _validate_options(
+            {},
+            {
+                CONF_UPDATE_INTERVAL: 60,
+                CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
+                CONF_FILTER_VESSEL_TYPES: [],
+                CONF_EXCLUDE_ANCHORED: DEFAULT_EXCLUDE_ANCHORED,
+                CONF_EXCLUDE_MOORED: DEFAULT_EXCLUDE_MOORED,
+                CONF_WATCHLIST_MMSI: ["12345678"],  # Invalid: 8 digits
+            },
+        )
 
 
 @pytest.mark.asyncio
@@ -616,7 +733,7 @@ async def test_options_flow_accepts_watchlist_mmsi() -> None:
     """Options flow should accept and persist valid watchlist MMSIs."""
     flow = _make_options_flow()
 
-    result = await flow.async_step_init(
+    result = await flow.async_step_options(
         {
             CONF_UPDATE_INTERVAL: 60,
             CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
@@ -637,7 +754,7 @@ async def test_options_flow_rejects_invalid_watchlist() -> None:
     """Options flow should reject invalid watchlist MMSIs."""
     flow = _make_options_flow()
 
-    result = await flow.async_step_init(
+    result = await flow.async_step_options(
         {
             CONF_UPDATE_INTERVAL: 60,
             CONF_STALE_TIMEOUT: DEFAULT_STALE_TIMEOUT,
@@ -649,5 +766,5 @@ async def test_options_flow_rejects_invalid_watchlist() -> None:
     )
 
     assert result["type"] == "form"
-    assert result["step_id"] == "init"
-    assert "watchlist_mmsi" in result["errors"]
+    assert result["step_id"] == "options"
+    assert result["errors"]["base"] == "invalid_options"

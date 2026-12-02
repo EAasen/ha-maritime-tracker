@@ -39,6 +39,19 @@ Restart Home Assistant, reproduce the problem, and then check the logs:
 
 ---
 
+### Setup wizard shows "Unknown error occurred" after the introduction
+
+If the log contains `ValueError: unable to serialize schema` referencing
+`_accept_any_value`, the installed integration has an invalid form schema.
+This is an integration bug, not an HAOS or BarentsWatch credentials problem.
+
+Install the corrected integration files and restart Home Assistant before
+starting a new setup attempt. Reloading the integration alone does not load
+updated Python code. The corrected forms use native Home Assistant selectors;
+watchlist MMSI validation runs when options are submitted.
+
+---
+
 ### Setup wizard fails — credential error
 
 **Symptom:** The wizard shows "Invalid credentials" or "Authentication failed".
